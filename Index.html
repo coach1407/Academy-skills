@@ -201,14 +201,13 @@ label{font-size:0.75rem;color:var(--muted);margin-bottom:0.2rem;display:block;fo
   <button class="btn btn-red btn-sm" onclick="doLogout()">🚪 خروج</button>
 </div>
 <div class="main-tabs">
-  <button class="main-tab active" onclick="switchMain('rating',this)">📊 التقييم</button>
+  <button class="main-tab active" onclick="switchMain('attendance',this)">✅ الحضور</button>
   <button class="main-tab" onclick="switchMain('subscriptions',this)">💳 الاشتراكات</button>
-  <button class="main-tab" onclick="switchMain('attendance',this)">✅ الحضور</button>
   <button class="main-tab" onclick="switchMain('finance',this)">💰 الميزانية</button>
 </div>
 
 <!-- ===== RATING ===== -->
-<div class="page active" id="page-rating">
+<div class="page" id="page-rating" style="display:none!important">
   <div class="week-bar">
     <button class="wk-btn" onclick="changeWeek(-1)">‹</button>
     <strong id="weekLabel" style="color:var(--gold);font-size:0.88rem;">—</strong>
@@ -337,7 +336,7 @@ label{font-size:0.75rem;color:var(--muted);margin-bottom:0.2rem;display:block;fo
 </div>
 
 <!-- ===== ATTENDANCE ===== -->
-<div class="page" id="page-attendance">
+<div class="page active" id="page-attendance">
   <div class="sub-tabs">
     <button class="sub-tab active" onclick="switchAtt('record',this)">📝 تسجيل</button>
     <button class="sub-tab" onclick="switchAtt('history',this)">📅 السجل</button>
@@ -607,6 +606,7 @@ function periodLabel(period){
 
 // ===== STATE =====
 let state={ratingPlayers:[],weeks:{},subPlayers:[],attendance:{},visitors:[],expenses:[],payments:[],paymentsMigrated:false,currentDay:0};
+let loadedOk=false; // لا نسمح بالحفظ إلا بعد نجاح تحميل البيانات من السحابة، لمنع استبدالها بنسخة فارغة أو قديمة
 let weekOffset=0, openCard=null, subFilter='all', subGroupFilter='all', ratingGroup='all', attGroup='all', financeGroup='all', expenseFilter='all';
 let lastDeletedPayment=null; // نسخة احتياطية مؤقتة لآخر سجل دفعة محذوف (لمدة الجلسة الحالية فقط) للتراجع الفوري عن حذف بالخطأ
 
@@ -647,6 +647,7 @@ async function loadAll(){
   setSyncStatus('loading','جاري التحميل... <span class="spinner"></span>');
   try{
     const snap=await get(ref(db,'academy'));
+    loadedOk=true;
     if(snap.exists()){
       const d=snap.val();
       if(d.ratingPlayers)state.ratingPlayers=d.ratingPlayers;
@@ -670,6 +671,10 @@ async function loadAll(){
 }
 
 async function saveAll(){
+  if(!loadedOk){
+    alert('لم يتم تحميل البيانات من السحابة بنجاح، لذلك تم إيقاف الحفظ لحماية بياناتك. أعد تحميل الصفحة وتأكد من ظهور "متصل بالسحابة" ثم حاول مجدداً.');
+    return;
+  }
   const btn=document.getElementById('saveBtn');
   btn.innerHTML='⏳';btn.disabled=true;
   try{
@@ -685,7 +690,6 @@ async function saveAll(){
 window.saveAll=saveAll;
 
 function renderAll(){
-  renderRatingAll();
   renderSubList();
   renderAttList();
   renderAlerts();
@@ -842,7 +846,12 @@ function getAttendancePct(pid,fromDate,toDate){
   const dates=Object.keys(state.attendance).filter(d=>d>=fromDate&&d<=toDate);
   if(!dates.length)return 0;
   let present=0;
-  dates.forEach(d=>{if(state.attendance[d]?.[pid]==='present')present++;});
+  const pl=state.ratingPlayers.find(x=>x.id===pid)||state.subPlayers.find(x=>x.id===pid);
+  const ids=pl?getPlayerIdsByName(pl.name):[pid];
+  dates.forEach(d=>{
+    const rec=state.attendance[d];
+    if(rec&&ids.some(id=>rec[id]==='present'))present++;
+  });
   return dates.length?present/dates.length:0;
 }
 
@@ -1769,14 +1778,20 @@ function isFormer(name){
 }
 
 function getAllPlayers(){
-  const all=[...state.ratingPlayers];
-  state.subPlayers.forEach(p=>{if(!all.find(r=>r.name===p.name))all.push({...p});});
-  // نفرض حالة former الصحيحة على كل لاعب بغض النظر عن مصدره (تقييم أو اشتراكات)
-  return all.map(p=>({...p,former:isFormer(p.name)}));
+  // قائمة اللاعبين مصدرها الاشتراكات فقط (تم إخفاء قسم التقييم، وبياناته القديمة محفوظة دون عرض)
+  return state.subPlayers.map(p=>({...p,former:!!p.former}));
 }
 
 // جمع كل المعرّفات (IDs) المرتبطة بنفس اسم اللاعب — لأن نفس اللاعب ممكن يكون له معرّف مختلف
 // بقائمة التقييم عن معرّفه بقائمة الاشتراكات، وسجل الحضور ممكن يكون موزّع بين الاثنين
+// قراءة حالة الحضور الفعلية للاعب في يوم معين: نبحث بمعرّفه الحالي ثم بأي معرّف آخر مرتبط بنفس الاسم
+// (لأن نفس اللاعب قد يملك معرّفاً بقائمة الاشتراكات ومعرّفاً آخر بقائمة التقييم، والحضور القديم قد يكون محفوظاً تحت أحدهما)
+function attStatusFor(rec,p){
+  if(!rec)return'';
+  if(rec[p.id])return rec[p.id];
+  for(const id of getPlayerIdsByName(p.name)){if(rec[id])return rec[id];}
+  return'';
+}
 function getPlayerIdsByName(name){
   const ids=new Set();
   state.ratingPlayers.forEach(p=>{if(p.name===name)ids.add(p.id);});
@@ -1804,8 +1819,8 @@ window.renderAttList=function(){
   if(attGroup!=='all')allPlayers=allPlayers.filter(p=>(p.group||'')===attGroup);
   if(!allPlayers.length){el.innerHTML='<p class="empty-msg">لا يوجد لاعبون</p>';return;}
   if(!state.attendance[date])state.attendance[date]={};
-  const present=allPlayers.filter(p=>state.attendance[date][p.id]==='present').length;
-  const absent=allPlayers.filter(p=>state.attendance[date][p.id]==='absent').length;
+  const present=allPlayers.filter(p=>attStatusFor(state.attendance[date],p)==='present').length;
+  const absent=allPlayers.filter(p=>attStatusFor(state.attendance[date],p)==='absent').length;
   sumEl.innerHTML=`<div style="display:flex;gap:0.5rem;margin-bottom:0.5rem">
     <div style="flex:1;background:#00c85322;border:1px solid #00c85344;border-radius:8px;padding:0.5rem;text-align:center">
       <div style="font-size:1.3rem;font-weight:900;color:var(--green)">${present}</div>
@@ -1822,7 +1837,7 @@ window.renderAttList=function(){
   </div>
   <div style="font-size:0.78rem;color:var(--muted);text-align:center;margin-bottom:0.5rem">${getDayName(date)} — ${date}</div>`;
   el.innerHTML=allPlayers.map(p=>{
-    const att=state.attendance[date][p.id]||'';
+    const att=attStatusFor(state.attendance[date],p);
     return`<div class="att-row">
       <div class="att-name">${p.name}</div>
       <div class="att-btns">
@@ -1835,7 +1850,13 @@ window.renderAttList=function(){
 
 window.setAtt=function(date,pid,val){
   if(!state.attendance[date])state.attendance[date]={};
-  state.attendance[date][pid]=state.attendance[date][pid]===val?'':val;
+  const rec=state.attendance[date];
+  const pl=getAllPlayers().find(x=>x.id===pid);
+  const ids=pl?getPlayerIdsByName(pl.name):[pid];
+  let cur='';
+  for(const id of ids){if(rec[id]){cur=rec[id];break;}}
+  ids.forEach(id=>{if(id!==pid)delete rec[id];});
+  rec[pid]=cur===val?'':val;
   renderAttList();
 };
 
@@ -1848,8 +1869,8 @@ function renderHistory(){
   const allP=getAllPlayers();
   el.innerHTML=dates.map(date=>{
     const att=state.attendance[date]||{};
-    const present=allP.filter(p=>att[p.id]==='present');
-    const absent=allP.filter(p=>att[p.id]==='absent');
+    const present=allP.filter(p=>attStatusFor(att,p)==='present');
+    const absent=allP.filter(p=>attStatusFor(att,p)==='absent');
     return`<div class="section" style="margin-bottom:0.65rem">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem">
         <div style="font-weight:800;font-size:0.88rem">${getDayName(date)} — ${date}</div>
@@ -1890,8 +1911,9 @@ window.renderAttStats=function(){
   const ws=players.map(p=>{
     let present=0,absent=0;
     dates.forEach(d=>{
-      if(state.attendance[d]?.[p.id]==='present')present++;
-      else if(state.attendance[d]?.[p.id]==='absent')absent++;
+      const st=attStatusFor(state.attendance[d],p);
+      if(st==='present')present++;
+      else if(st==='absent')absent++;
     });
     return{...p,present,absent,pct:totalDays?Math.round(present/totalDays*100):0};
   }).sort((a,b)=>b.pct-a.pct);
